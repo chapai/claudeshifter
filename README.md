@@ -43,7 +43,25 @@ brew install hidapi tmux
 
 ## Installation
 
-### 1. Clone & build
+### Homebrew (recommended)
+
+```bash
+brew tap chapai/claudeshifter
+brew trust --formula chapai/claudeshifter/clauch
+brew install clauch
+```
+
+`brew trust` clears the third-party tap-trust prompt for just this formula — Homebrew requires it before running formulae from taps outside `homebrew/core`. This installs the `clauch` binary (and its `hid_reader` HID helper) along with `elixir`, `erlang`, and `hidapi`. Then jump to [Configure](#2-configure).
+
+To upgrade later:
+
+```bash
+brew update && brew upgrade clauch
+```
+
+### From source
+
+#### 1. Clone & build
 
 ```bash
 git clone <this-repo>
@@ -59,7 +77,7 @@ This produces a `clauch` binary in the project root. Copy it somewhere on your `
 cp clauch /usr/local/bin/clauch
 ```
 
-### 2. Configure
+#### 2. Configure
 
 Copy and edit the config:
 
@@ -99,7 +117,7 @@ Config is discovered in this order:
 2. Same directory as the `clauch` binary
 3. Current working directory
 
-### 3. Run
+#### 3. Run
 
 Start a tmux session with Claude if you don't have one:
 
