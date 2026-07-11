@@ -5,6 +5,7 @@ defmodule Clauch.Application do
   def start(_type, _args) do
     cfg = Clauch.Config.load()
     check_transport!(cfg)
+    print_startup_info(cfg)
 
     children = [
       {Clauch.Shifter, cfg}
@@ -12,6 +13,11 @@ defmodule Clauch.Application do
 
     opts = [strategy: :one_for_one, name: Clauch.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  defp print_startup_info(%{config_path: config_path, tmux_target: target}) do
+    IO.puts("Config: #{config_path}")
+    IO.puts("tmux new-session -d -s #{target} 'claude'")
   end
 
   defp check_transport!(%{tmux_target: target}) do

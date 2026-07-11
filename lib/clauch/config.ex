@@ -1,10 +1,11 @@
 defmodule Clauch.Config do
-  defstruct [:device, :tmux_target, :clear_method, :debounce_ms, :key_delay, :cmd_delay, :gears]
+  defstruct [:device, :tmux_target, :clear_method, :debounce_ms, :key_delay, :cmd_delay, :gears, :config_path]
 
   def load() do
     path = System.get_env("CLAUCH_CONFIG") || find_config()
+    ensure_user_config(path)
     raw = YamlElixir.read_from_file!(path)
-    parse(raw)
+    parse(raw, path)
   end
 
   defp find_config() do
@@ -41,7 +42,23 @@ defmodule Clauch.Config do
     Path.join(base, "clauch")
   end
 
-  defp parse(raw) do
+  # Ensure ~/.config/clauch exists and copy default config if it doesn't
+  defp ensure_user_config(config_path) do
+    user_dir = user_config_dir()
+    user_config = Path.join(user_dir, "config.yaml")
+
+    # Only copy if user config doesn't exist and config_path is different
+    if not File.exists?(user_config) and config_path != user_config do
+      File.mkdir_p!(user_dir)
+      if File.exists?(config_path) do
+        File.copy!(config_path, user_config)
+      end
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp parse(raw, path) do
     %__MODULE__{
       device: parse_device(raw["device"]),
       tmux_target: raw["tmuxTarget"] || "claude",
@@ -49,7 +66,8 @@ defmodule Clauch.Config do
       debounce_ms: raw["debounceMs"] || 200,
       key_delay: raw["keyDelay"] || 0.12,
       cmd_delay: raw["cmdDelay"] || 0.35,
-      gears: raw["gears"] || %{}
+      gears: raw["gears"] || %{},
+      config_path: path
     }
   end
 
