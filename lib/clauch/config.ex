@@ -8,12 +8,37 @@ defmodule Clauch.Config do
   end
 
   defp find_config() do
-    escript_dir = :escript.script_name() |> to_string() |> Path.dirname()
-    candidates = [
-      Path.join(escript_dir, "config.yaml"),
-      Path.join(File.cwd!(), "config.yaml")
-    ]
-    Enum.find(candidates, &File.exists?/1) || "config.yaml"
+    candidates =
+      [Path.join(File.cwd!(), "config.yaml")] ++
+        escript_candidate() ++
+        [Path.join(user_config_dir(), "config.yaml")]
+
+    case Enum.find(candidates, &File.exists?/1) do
+      nil ->
+        raise """
+        clauch: no config file found. Looked in:
+        #{Enum.map_join(candidates, "\n", &("  " <> &1))}
+
+        Create one at #{List.last(candidates)} or set CLAUCH_CONFIG=/path/to/config.yaml.
+        """
+
+      path ->
+        path
+    end
+  end
+
+  # config.yaml sitting next to the escript binary, when running as one.
+  defp escript_candidate() do
+    dir = :escript.script_name() |> to_string() |> Path.dirname()
+    [Path.join(dir, "config.yaml")]
+  rescue
+    _ -> []
+  end
+
+  # ~/.config/clauch (honors XDG_CONFIG_HOME).
+  defp user_config_dir() do
+    base = System.get_env("XDG_CONFIG_HOME") || Path.join(System.user_home!(), ".config")
+    Path.join(base, "clauch")
   end
 
   defp parse(raw) do
