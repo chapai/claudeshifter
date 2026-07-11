@@ -1,0 +1,53 @@
+device:
+  vendorId: "0x044F"
+  productId: "0xB660"
+
+# tmux destination. A session name ("claude") or "session:window.pane" ("claude:0.0").
+# Start it first: tmux new -s claude 'claude'
+tmuxTarget: claude
+
+# How to clear the prompt input line before typing.
+# kill-line (C-a C-k), ctrl-u, none
+clearMethod: kill-line
+
+# debounceMs: how long a gear must be held before it counts (filters gate transit).
+# keyDelay/cmdDelay: pauses (seconds) between keystrokes and commands.
+debounceMs: 200
+keyDelay: 0.12
+cmdDelay: 0.35
+
+# Map each gear to a model+effort, or to a raw commands list.
+# model: opus, sonnet, haiku, or a full model ID
+# effort: low, medium, high, xhigh, max, auto
+gears:
+  "1":
+    model: haiku
+    effort: low
+    label: "1st  · quick & cheap"
+  "2":
+    model: sonnet
+    effort: low
+    label: "2nd  · light work"
+  "3":
+    model: sonnet
+    effort: medium
+    label: "3rd  · everyday"
+  "4":
+    model: sonnet
+    effort: high
+    label: "4th  · harder"
+  "5":
+    model: opus
+    effort: medium
+    label: "5th  · reasoning"
+  "6":
+    model: opus
+    effort: high
+    label: "6th  · deep"
+  "7":
+    model: opus
+    effort: xhigh
+    label: "7th  · deeper"
+  "8":
+    commands: ["/clear"]
+    label: "R    · clear context"
