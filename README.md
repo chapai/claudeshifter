@@ -157,6 +157,8 @@ Or plug in the shifter and look for something that sounds like a game controller
 
 **Wrong gear detected** — adjust `debounceMs` in your config if gear changes feel jumpy or laggy.
 
+**Shifter not plugged in yet** — that's fine, `clauch` will print `waiting for shifter…` and keep polling until it shows up. Unplugging it later prints `shifter disconnected, waiting for reconnect…` and picks back up automatically once it's plugged back in — no restart needed.
+
 ---
 
 ## Building from source

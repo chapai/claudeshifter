@@ -2,7 +2,27 @@ defmodule Clauch.Shifter do
   use GenServer
   require Logger
 
-  defstruct [:cfg, :port, :total_gears, applied: 0, candidate: 0, timer: nil, busy: false]
+  @reconnect_delay_ms 1000
+
+  # Wire protocol — packet tags and device status codes.
+  # Must stay in sync with the enums in c_src/hid_reader.c.
+  @tag_report 0
+  @tag_status 1
+  @status_waiting 0
+  @status_connected 1
+  @status_disconnected 2
+
+  defstruct [
+    :cfg,
+    :port,
+    :total_gears,
+    applied: 0,
+    candidate: 0,
+    timer: nil,
+    busy: false,
+    priming: true,
+    device_status: :starting
+  ]
 
   # --- Public API ---
 
@@ -19,8 +39,9 @@ defmodule Clauch.Shifter do
 
     dest = "tmux #{cfg.tmux_target}"
 
-    IO.puts("clauch: watching shifter → #{dest}")
-    IO.puts("Shift into a gear to switch model/effort. Ctrl-C to quit.\n")
+    Logger.info("watching shifter → #{dest}")
+    Logger.info("shift into a gear to switch model/effort (Ctrl-C to quit)")
+    Logger.info("HID device: opening (waiting for first report)…")
 
     state = %__MODULE__{
       cfg: cfg,
@@ -29,27 +50,58 @@ defmodule Clauch.Shifter do
       applied: 0,
       candidate: 0,
       timer: nil,
-      busy: false
+      busy: false,
+      priming: true,
+      device_status: :starting
     }
 
     {:ok, state}
   end
 
   @impl true
-  def handle_info({port, {:data, data}}, %{port: port} = state) do
-    gear = Clauch.Gears.decode_gear(data)
+  def handle_info({port, {:data, <<@tag_report, report::binary>>}}, %{port: port} = state) do
+    gear = Clauch.Gears.decode_gear(report)
+    Logger.debug("HID report #{inspect(report, limit: 8)} → gear #{inspect(gear)}")
     state = handle_gear(gear, state)
     {:noreply, state}
   end
 
+  def handle_info({port, {:data, <<@tag_status, status>>}}, %{port: port} = state) do
+    {:noreply, handle_device_status(status, state)}
+  end
+
+  # Any other framed data means the hid_reader binary is out of sync with this
+  # protocol (e.g. an old build without the leading tag byte). Surface it loudly
+  # instead of dropping it silently.
+  def handle_info({port, {:data, data}}, %{port: port} = state) do
+    Logger.warning(
+      "ignoring unrecognized packet from hid_reader (#{byte_size(data)} bytes) — " <>
+        "the hid_reader binary may be stale; rebuild it with `mix compile`"
+    )
+
+    {:noreply, state}
+  end
+
   def handle_info({port, :closed}, %{port: port} = state) do
-    Logger.info("HID device closed")
-    {:stop, :normal, state}
+    Logger.warning("hid_reader process exited unexpectedly, reconnecting…")
+    {:noreply, schedule_reopen(state)}
   end
 
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
-    Logger.info("HID device closed (exit status #{status})")
-    {:stop, :normal, state}
+    Logger.warning("hid_reader process exited (status #{status}), reconnecting…")
+    {:noreply, schedule_reopen(state)}
+  end
+
+  def handle_info(:reopen_port, state) do
+    {:noreply, %{state | port: open_hid_port(state.cfg)}}
+  rescue
+    e ->
+      Logger.error("failed to reopen hid_reader (#{Exception.message(e)}); retrying in #{@reconnect_delay_ms}ms")
+      {:noreply, schedule_reopen(state)}
+  catch
+    kind, reason ->
+      Logger.error("failed to reopen hid_reader (#{inspect({kind, reason})}); retrying in #{@reconnect_delay_ms}ms")
+      {:noreply, schedule_reopen(state)}
   end
 
   def handle_info({:settle, gear}, state) do
@@ -77,9 +129,57 @@ defmodule Clauch.Shifter do
 
   # --- Private Helpers ---
 
+  defp handle_device_status(@status_waiting, state) do
+    set_device_status(state, :waiting, "waiting for shifter to be connected…")
+  end
+
+  defp handle_device_status(@status_connected, state) do
+    state
+    |> set_device_status(:connected, "shifter connected")
+    |> reset_gear_state()
+  end
+
+  defp handle_device_status(@status_disconnected, state) do
+    state
+    |> set_device_status(:disconnected, "shifter disconnected — waiting for reconnect…")
+    |> reset_gear_state()
+  end
+
+  defp handle_device_status(other, state) do
+    Logger.warning("HID device: unknown status code #{inspect(other)}")
+    state
+  end
+
+  # Records the current device status and logs the transition.
+  defp set_device_status(state, status, message) do
+    Logger.info("HID device: #{message}")
+    %{state | device_status: status}
+  end
+
+  # Clears in-flight gear tracking and re-arms priming, so the first report after
+  # a (re)connect is adopted as the baseline position rather than delivered.
+  defp reset_gear_state(state) do
+    if state.timer, do: Process.cancel_timer(state.timer)
+    %{state | candidate: 0, timer: nil, priming: true}
+  end
+
+  defp schedule_reopen(state) do
+    Process.send_after(self(), :reopen_port, @reconnect_delay_ms)
+    reset_gear_state(%{state | port: nil})
+  end
+
   defp handle_gear(-1, state) do
     # Transient/between-gear — ignore
     state
+  end
+
+  defp handle_gear(gear, %{priming: true} = state) do
+    # First real reading after startup or a (re)connect: adopt whatever gear the
+    # shifter is resting in as the baseline WITHOUT delivering. This is what stops
+    # a gear from being auto-selected on startup — you have to actually shift.
+    name = Clauch.Gears.gear_name(gear, state.total_gears)
+    Logger.info("HID device: shifter resting in gear #{name} — not sending a command; shift to change")
+    %{state | applied: gear, candidate: gear, priming: false}
   end
 
   defp handle_gear(gear, %{candidate: gear} = state) do
@@ -98,6 +198,8 @@ defmodule Clauch.Shifter do
     if gear == Clauch.Gears.neutral() or gear == state.applied do
       state
     else
+      name = Clauch.Gears.gear_name(gear, state.total_gears)
+      Logger.debug("gear #{name} detected — settling for #{state.cfg.debounce_ms}ms")
       timer = Process.send_after(self(), {:settle, gear}, state.cfg.debounce_ms)
       %{state | timer: timer}
     end
@@ -115,7 +217,7 @@ defmodule Clauch.Shifter do
       name = Clauch.Gears.gear_name(gear, state.total_gears)
       label = spec["label"] || ""
 
-      IO.puts("→ Gear #{name}  #{label}  [#{Enum.join(cmds, "  ")}]")
+      Logger.info("→ gear #{name}  #{label}  [#{Enum.join(cmds, "  ")}]")
 
       parent = self()
       cfg = state.cfg

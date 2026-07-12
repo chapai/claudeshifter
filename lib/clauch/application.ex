@@ -1,5 +1,6 @@
 defmodule Clauch.Application do
   use Application
+  require Logger
 
   @impl true
   def start(_type, _args) do
@@ -16,8 +17,8 @@ defmodule Clauch.Application do
   end
 
   defp print_startup_info(%{config_path: config_path, tmux_target: target}) do
-    IO.puts("Config: #{config_path}")
-    IO.puts("tmux new-session -d -s #{target} 'claude'")
+    Logger.info("config: #{config_path}")
+    Logger.info("tmux target: #{target} (start with: tmux new-session -d -s #{target} 'claude')")
   end
 
   defp check_transport!(%{tmux_target: target}) do

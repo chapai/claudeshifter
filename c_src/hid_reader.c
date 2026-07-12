@@ -19,6 +19,62 @@ static void handle_signal(int sig) {
     running = 0;
 }
 
+/* Non-blocking check: has Elixir closed the port (stdin EOF)? */
+static int stdin_closed(void) {
+    fd_set rfds;
+    struct timeval tv;
+    FD_ZERO(&rfds);
+    FD_SET(0, &rfds);
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+    if (select(1, &rfds, NULL, NULL, &tv) > 0) {
+        char tmp[1];
+        if (read(0, tmp, sizeof(tmp)) == 0) return 1;
+    }
+    return 0;
+}
+
+enum { TAG_REPORT = 0, TAG_STATUS = 1 };
+enum { STATUS_WAITING = 0, STATUS_CONNECTED = 1, STATUS_DISCONNECTED = 2 };
+
+/* Wire format: 2-byte big-endian length (of tag+payload), then tag byte, then payload. */
+static int write_packet(unsigned char tag, const unsigned char *payload, size_t len) {
+    unsigned char header[2];
+    size_t total = len + 1;
+    header[0] = (unsigned char)((total >> 8) & 0xFF);
+    header[1] = (unsigned char)(total & 0xFF);
+    if (fwrite(header, 1, 2, stdout) != 2) return -1;
+    if (fwrite(&tag, 1, 1, stdout) != 1) return -1;
+    if (len > 0 && fwrite(payload, 1, len, stdout) != len) return -1;
+    if (fflush(stdout) != 0) return -1;
+    return 0;
+}
+
+static int send_status(unsigned char status) {
+    return write_packet(TAG_STATUS, &status, 1);
+}
+
+/* Polls for the device every 500ms until it opens, stdin closes, or we're
+ * signaled to stop. Only announces "waiting" if the device isn't already
+ * there on the first try, so the happy path stays quiet. */
+static hid_device *wait_for_device(unsigned short vid, unsigned short pid) {
+    hid_device *dev = hid_open(vid, pid, NULL);
+    if (dev) return dev;
+
+    send_status(STATUS_WAITING);
+
+    while (running) {
+        if (stdin_closed()) return NULL;
+
+        usleep(500 * 1000);
+
+        dev = hid_open(vid, pid, NULL);
+        if (dev) return dev;
+    }
+
+    return NULL;
+}
+
 int main(int argc, char *argv[]) {
     if (argc < 3) {
         fprintf(stderr, "Usage: hid_reader <vendor_id_hex> <product_id_hex>\n");
@@ -30,66 +86,51 @@ int main(int argc, char *argv[]) {
 
     signal(SIGTERM, handle_signal);
     signal(SIGINT, handle_signal);
+    /* Writing after Elixir closes the port should fail with EPIPE (handled via
+     * write_packet's return value), not kill us with SIGPIPE. */
+    signal(SIGPIPE, SIG_IGN);
 
     if (hid_init() != 0) {
         fprintf(stderr, "hid_init failed\n");
         return 1;
     }
 
-    hid_device *dev = hid_open(vid, pid, NULL);
-    if (!dev) {
-        const wchar_t *err = hid_error(NULL);
-        if (err) {
-            fprintf(stderr, "hid_open failed: %ls\n", err);
-        } else {
-            fprintf(stderr, "hid_open failed: unknown error\n");
-        }
-        hid_exit();
-        return 1;
-    }
-
     unsigned char buf[64];
 
     while (running) {
-        /* Check if stdin has been closed (Elixir closed the port) */
-        fd_set rfds;
-        struct timeval tv;
-        FD_ZERO(&rfds);
-        FD_SET(0, &rfds);
-        tv.tv_sec = 0;
-        tv.tv_usec = 0;
-        int sel = select(1, &rfds, NULL, NULL, &tv);
-        if (sel > 0) {
-            /* stdin readable — check for EOF */
-            char tmp[1];
-            int n = read(0, tmp, sizeof(tmp));
-            if (n == 0) {
-                /* EOF: Elixir closed the port */
+        hid_device *dev = wait_for_device(vid, pid);
+        if (!dev) break; /* shutting down */
+
+        send_status(STATUS_CONNECTED);
+
+        int disconnected = 0;
+        while (running && !disconnected) {
+            if (stdin_closed()) {
+                hid_close(dev);
+                hid_exit();
+                return 0;
+            }
+
+            int res = hid_read_timeout(dev, buf, sizeof(buf), 100);
+            if (res < 0) {
+                /* Device unplugged mid-read */
+                disconnected = 1;
                 break;
+            }
+            if (res == 0) continue; /* timeout, no data */
+
+            if (write_packet(TAG_REPORT, buf, (size_t)res) != 0) {
+                /* Elixir side is gone */
+                hid_close(dev);
+                hid_exit();
+                return 0;
             }
         }
 
-        int res = hid_read_timeout(dev, buf, sizeof(buf), 100);
-        if (res < 0) {
-            fprintf(stderr, "hid_read_timeout error\n");
-            break;
-        }
-        if (res == 0) {
-            /* timeout, no data */
-            continue;
-        }
-
-        /* Write 2-byte big-endian length header then report bytes */
-        unsigned char header[2];
-        header[0] = (unsigned char)((res >> 8) & 0xFF);
-        header[1] = (unsigned char)(res & 0xFF);
-
-        if (fwrite(header, 1, 2, stdout) != 2) break;
-        if (fwrite(buf, 1, res, stdout) != (size_t)res) break;
-        fflush(stdout);
+        hid_close(dev);
+        if (disconnected) send_status(STATUS_DISCONNECTED);
     }
 
-    hid_close(dev);
     hid_exit();
     return 0;
 }
