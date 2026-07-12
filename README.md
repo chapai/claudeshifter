@@ -1,3 +1,6 @@
+<img width="600" height="337" alt="ezgif-5f6e83e294ee0845" src="https://github.com/user-attachments/assets/60828954-fffa-4bba-b9ea-7ecb28b289d7" />
+
+
 # claudeshifter (clauch)
 
 > Because typing `/model claude-opus-4-6` is for people who don't own a racing shifter.
