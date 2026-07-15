@@ -1,15 +1,24 @@
 PRIV_DIR = priv
-HID_READER = $(PRIV_DIR)/hid_reader
-SRC = c_src/hid_reader.c
+NIF = $(PRIV_DIR)/hid_reader.so
+CRATE_DIR = native/hid_reader
 
-HIDAPI_CFLAGS := $(shell pkg-config --cflags hidapi 2>/dev/null || echo "-I/opt/homebrew/include -I/usr/local/include")
-HIDAPI_LIBS   := $(shell pkg-config --libs   hidapi 2>/dev/null || echo "-L/opt/homebrew/lib -L/usr/local/lib -lhidapi")
+# cargo isn't always on PATH (default rustup install puts it in ~/.cargo/bin)
+CARGO ?= $(shell command -v cargo 2>/dev/null || echo $(HOME)/.cargo/bin/cargo)
 
-all: $(HID_READER)
+# cdylib is named .dylib on macOS, but :erlang.load_nif expects .so everywhere
+ifeq ($(shell uname -s),Darwin)
+CDYLIB = $(CRATE_DIR)/target/release/libhid_reader.dylib
+else
+CDYLIB = $(CRATE_DIR)/target/release/libhid_reader.so
+endif
 
-$(HID_READER): $(SRC)
+all: $(NIF)
+
+$(NIF): $(CRATE_DIR)/Cargo.toml $(wildcard $(CRATE_DIR)/Cargo.lock) $(wildcard $(CRATE_DIR)/src/*.rs)
+	cd $(CRATE_DIR) && $(CARGO) build --release
 	mkdir -p $(PRIV_DIR)
-	$(CC) -O2 $(HIDAPI_CFLAGS) -o $@ $< $(HIDAPI_LIBS)
+	cp $(CDYLIB) $(NIF)
 
 clean:
-	rm -f $(HID_READER)
+	cd $(CRATE_DIR) && $(CARGO) clean
+	rm -f $(NIF)

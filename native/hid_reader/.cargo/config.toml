@@ -1,0 +1,3 @@
+# NIF symbols (enif_*) are resolved by the BEAM at load time, not at link time.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]

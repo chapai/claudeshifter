@@ -1,0 +1,13 @@
+[package]
+name = "hid_reader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "hid_reader"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = "0.38"
+hidapi = "2.6"
