@@ -4,7 +4,7 @@ defmodule Clauch.MixProject do
   def project do
     [
       app: :clauch,
-      version: "0.1.3",
+      version: "0.2.0",
       elixir: "~> 1.14",
       start_permanent: Mix.env() == :prod,
       package: [licenses: ["WTFPL"]],
