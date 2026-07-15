@@ -23,7 +23,7 @@ Gear R → /clear                   · nuke it from orbit
 ## How it works
 
 1. Your shifter is a USB HID device
-2. A small C binary reads HID reports from it
+2. A small Rust NIF ([rustler](https://github.com/rusterlium/rustler) + [hidapi](https://crates.io/crates/hidapi)) reads HID reports from it
 3. An Elixir app decodes the gear position and debounces it
 4. The right `/model` and `/effort` slash commands get sent to your tmux Claude session
 5. You feel like a race car driver, but for AI prompts
@@ -35,11 +35,11 @@ Gear R → /clear                   · nuke it from orbit
 - macOS (Linux probably works if you're brave)
 - A USB gear shifter (tested with Thrustmaster TH8A, vendor `0x044F`, product `0xB660`)
 - [Elixir](https://elixir-lang.org/install.html) 1.14+
-- `hidapi` for talking to USB HID devices
+- [Rust](https://rustup.rs) (build-time only — compiles the HID reader NIF; hidapi is bundled, no system library needed)
 - `tmux` running a Claude session
 
 ```bash
-brew install hidapi tmux
+brew install tmux
 ```
 
 ---
@@ -54,7 +54,7 @@ brew trust --formula chapai/claudeshifter/clauch
 brew install clauch
 ```
 
-`brew trust` clears the third-party tap-trust prompt for just this formula — Homebrew requires it before running formulae from taps outside `homebrew/core`. This installs the `clauch` binary (and its `hid_reader` HID helper) along with `elixir`, `erlang`, and `hidapi`. Then jump to [Configure](#2-configure).
+`brew trust` clears the third-party tap-trust prompt for just this formula — Homebrew requires it before running formulae from taps outside `homebrew/core`. This installs the `clauch` binary (and its `hid_reader` NIF) along with `erlang`. Then jump to [Configure](#2-configure).
 
 To upgrade later:
 
@@ -152,7 +152,7 @@ Or plug in the shifter and look for something that sounds like a game controller
 
 ## Troubleshooting
 
-**`clauch` can't find `hid_reader`** — make sure you built with `mix escript.build` and that `priv/hid_reader` exists next to the binary.
+**`clauch` can't find the `hid_reader` NIF** — make sure you built with `mix escript.build` and that `priv/hid_reader.so` exists next to the binary.
 
 **Nothing happens when I shift** — check `tmuxTarget` in your config matches your actual tmux session name (`tmux ls` to list them).
 
@@ -168,7 +168,7 @@ Or plug in the shifter and look for something that sounds like a game controller
 
 ```bash
 mix deps.get       # fetch Elixir deps
-mix compile        # compile Elixir + build the C HID reader
+mix compile        # compile Elixir + build the Rust HID reader NIF (needs cargo)
 mix escript.build  # bundle everything into the ./clauch binary
 ```
 

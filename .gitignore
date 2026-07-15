@@ -8,9 +8,9 @@ erl_crash.dump
 # Compiled escript binary
 /clauch
 
-# Compiled NIF/port from c_src
-/priv/hid_reader
+# Compiled NIF from native/hid_reader
 /priv/*.so
+/native/hid_reader/target/
 
 # Env / secrets
 *.env

@@ -2,19 +2,11 @@ defmodule Clauch.Shifter do
   use GenServer
   require Logger
 
-  @reconnect_delay_ms 1000
-
-  # Wire protocol — packet tags and device status codes.
-  # Must stay in sync with the enums in c_src/hid_reader.c.
-  @tag_report 0
-  @tag_status 1
-  @status_waiting 0
-  @status_connected 1
-  @status_disconnected 2
+  @restart_delay_ms 1000
 
   defstruct [
     :cfg,
-    :port,
+    :reader,
     :total_gears,
     applied: 0,
     candidate: 0,
@@ -34,8 +26,11 @@ defmodule Clauch.Shifter do
 
   @impl true
   def init(cfg) do
+    # Trap exits so terminate/2 runs on shutdown and stops the reader thread.
+    Process.flag(:trap_exit, true)
+
     total_gears = map_size(cfg.gears)
-    port = open_hid_port(cfg)
+    reader = start_reader(cfg)
 
     dest = "tmux #{cfg.tmux_target}"
 
@@ -45,7 +40,7 @@ defmodule Clauch.Shifter do
 
     state = %__MODULE__{
       cfg: cfg,
-      port: port,
+      reader: reader,
       total_gears: total_gears,
       applied: 0,
       candidate: 0,
@@ -59,49 +54,42 @@ defmodule Clauch.Shifter do
   end
 
   @impl true
-  def handle_info({port, {:data, <<@tag_report, report::binary>>}}, %{port: port} = state) do
+  def terminate(_reason, state) do
+    stop_reader(state.reader)
+  end
+
+  @impl true
+  def handle_info({:clauch_hid, id, {:report, report}}, %{reader: {id, _}} = state) do
     gear = Clauch.Gears.decode_gear(report)
     Logger.debug("HID report #{inspect(report, limit: 8)} → gear #{inspect(gear)}")
     state = handle_gear(gear, state)
     {:noreply, state}
   end
 
-  def handle_info({port, {:data, <<@tag_status, status>>}}, %{port: port} = state) do
+  def handle_info({:clauch_hid, id, {:status, status}}, %{reader: {id, _}} = state) do
     {:noreply, handle_device_status(status, state)}
   end
 
-  # Any other framed data means the hid_reader binary is out of sync with this
-  # protocol (e.g. an old build without the leading tag byte). Surface it loudly
-  # instead of dropping it silently.
-  def handle_info({port, {:data, data}}, %{port: port} = state) do
-    Logger.warning(
-      "ignoring unrecognized packet from hid_reader (#{byte_size(data)} bytes) — " <>
-        "the hid_reader binary may be stale; rebuild it with `mix compile`"
-    )
+  def handle_info({:clauch_hid, id, :stopped}, %{reader: {id, _}} = state) do
+    Logger.warning("HID reader thread exited unexpectedly, restarting…")
+    {:noreply, schedule_restart(state)}
+  end
 
+  # Message from a reader we've already stopped/replaced — ignore.
+  def handle_info({:clauch_hid, _stale_id, _msg}, state) do
     {:noreply, state}
   end
 
-  def handle_info({port, :closed}, %{port: port} = state) do
-    Logger.warning("hid_reader process exited unexpectedly, reconnecting…")
-    {:noreply, schedule_reopen(state)}
-  end
-
-  def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
-    Logger.warning("hid_reader process exited (status #{status}), reconnecting…")
-    {:noreply, schedule_reopen(state)}
-  end
-
-  def handle_info(:reopen_port, state) do
-    {:noreply, %{state | port: open_hid_port(state.cfg)}}
+  def handle_info(:restart_reader, state) do
+    {:noreply, %{state | reader: start_reader(state.cfg)}}
   rescue
     e ->
-      Logger.error("failed to reopen hid_reader (#{Exception.message(e)}); retrying in #{@reconnect_delay_ms}ms")
-      {:noreply, schedule_reopen(state)}
+      Logger.error("failed to restart HID reader (#{Exception.message(e)}); retrying in #{@restart_delay_ms}ms")
+      {:noreply, schedule_restart(state)}
   catch
     kind, reason ->
-      Logger.error("failed to reopen hid_reader (#{inspect({kind, reason})}); retrying in #{@reconnect_delay_ms}ms")
-      {:noreply, schedule_reopen(state)}
+      Logger.error("failed to restart HID reader (#{inspect({kind, reason})}); retrying in #{@restart_delay_ms}ms")
+      {:noreply, schedule_restart(state)}
   end
 
   def handle_info({:settle, gear}, state) do
@@ -129,24 +117,24 @@ defmodule Clauch.Shifter do
 
   # --- Private Helpers ---
 
-  defp handle_device_status(@status_waiting, state) do
+  defp handle_device_status(:waiting, state) do
     set_device_status(state, :waiting, "waiting for shifter to be connected…")
   end
 
-  defp handle_device_status(@status_connected, state) do
+  defp handle_device_status(:connected, state) do
     state
     |> set_device_status(:connected, "shifter connected")
     |> reset_gear_state()
   end
 
-  defp handle_device_status(@status_disconnected, state) do
+  defp handle_device_status(:disconnected, state) do
     state
     |> set_device_status(:disconnected, "shifter disconnected — waiting for reconnect…")
     |> reset_gear_state()
   end
 
   defp handle_device_status(other, state) do
-    Logger.warning("HID device: unknown status code #{inspect(other)}")
+    Logger.warning("HID device: unknown status #{inspect(other)}")
     state
   end
 
@@ -163,9 +151,10 @@ defmodule Clauch.Shifter do
     %{state | candidate: 0, timer: nil, priming: true}
   end
 
-  defp schedule_reopen(state) do
-    Process.send_after(self(), :reopen_port, @reconnect_delay_ms)
-    reset_gear_state(%{state | port: nil})
+  defp schedule_restart(state) do
+    stop_reader(state.reader)
+    Process.send_after(self(), :restart_reader, @restart_delay_ms)
+    reset_gear_state(%{state | reader: nil})
   end
 
   defp handle_gear(-1, state) do
@@ -237,42 +226,14 @@ defmodule Clauch.Shifter do
     end
   end
 
-  defp open_hid_port(cfg) do
-    path = find_hid_reader()
-    vid = cfg.device.vendor_id |> Integer.to_string(16) |> String.downcase()
-    pid = cfg.device.product_id |> Integer.to_string(16) |> String.downcase()
-
-    Port.open({:spawn_executable, path}, [
-      :binary,
-      {:packet, 2},
-      {:args, [vid, pid]},
-      :exit_status
-    ])
+  # Starts a reader thread in the NIF; the id ties incoming messages to this
+  # particular reader so a stopped one can't feed us stale reports.
+  defp start_reader(cfg) do
+    id = System.unique_integer([:positive, :monotonic])
+    reader = Clauch.HidReader.start(cfg.device.vendor_id, cfg.device.product_id, id)
+    {id, reader}
   end
 
-  defp find_hid_reader() do
-    escript_dir =
-      try do
-        :escript.script_name() |> to_string() |> Path.dirname()
-      rescue
-        _ -> nil
-      end
-
-    candidates =
-      (if escript_dir, do: [Path.join([escript_dir, "priv", "hid_reader"])], else: []) ++
-        [Path.join([File.cwd!(), "priv", "hid_reader"])]
-
-    case Enum.find(candidates, &File.exists?/1) do
-      nil ->
-        raise """
-        clauch: hid_reader binary not found.
-        Expected at one of:
-        #{Enum.join(candidates, "\n")}
-        Run `mix compile` to build it.
-        """
-
-      path ->
-        path
-    end
-  end
+  defp stop_reader(nil), do: :ok
+  defp stop_reader({_id, reader}), do: Clauch.HidReader.stop(reader)
 end
